@@ -35,7 +35,29 @@ async function getList(env) {
 // ---------- 网页取件页 (bot.062450.xyz) ----------
 // 需要 Secret PAGE_PIN: 页面和 API 都要 PIN, 防止别人看你的邮件
 function pinOk(request, env) {
-  return env.PAGE_PIN && request.headers.get('x-pin') === env.PAGE_PIN;
+  if (!env.PAGE_PIN) return false;
+  const given = request.headers.get('x-pin') || '';
+  let diff = given.length ^ env.PAGE_PIN.length;
+  for (let i = 0; i < Math.max(given.length, env.PAGE_PIN.length); i++) {
+    diff |= (given.charCodeAt(i) || 0) ^ (env.PAGE_PIN.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
+// PIN 猜错节流: 同一 IP 10 分钟内错 10 次就封 10 分钟 (Cache API, 按机房就近生效)
+async function pinFailCount(request) {
+  try {
+    const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+    const hit = await caches.default.match('https://pin-throttle.invalid/' + ip);
+    return hit ? parseInt(await hit.text(), 10) || 0 : 0;
+  } catch { return 0; }
+}
+async function pinFailRecord(request, count) {
+  try {
+    const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+    await caches.default.put('https://pin-throttle.invalid/' + ip,
+      new Response(String(count), { headers: { 'Cache-Control': 'max-age=600' } }));
+  } catch {}
 }
 
 function extractCode(subject, text) {
@@ -46,7 +68,13 @@ function extractCode(subject, text) {
 
 async function api(request, env, url) {
   if (!env.PAGE_PIN) return Response.json({ error: 'PAGE_PIN 未设置' }, { status: 503 });
-  if (!pinOk(request, env)) return Response.json({ error: 'PIN 不对' }, { status: 401 });
+  if (!pinOk(request, env)) {
+    const fails = await pinFailCount(request);
+    if (fails >= 10) return Response.json({ error: '尝试太多次, 10 分钟后再试' }, { status: 429 });
+    await pinFailRecord(request, fails + 1);
+    await new Promise(r => setTimeout(r, 1200));
+    return Response.json({ error: 'PIN 不对' }, { status: 401 });
+  }
 
   if (url.pathname === '/api/generate' && request.method === 'POST') {
     const body = await request.json().catch(() => ({}));
@@ -92,6 +120,7 @@ async function api(request, env, url) {
 
 const PAGE_HTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
 <title>Jelly Mail 取件</title>
 <style>
 :root{--bg:#0f1117;--card:#1a1d27;--card2:#222636;--text:#f2f3f7;--muted:#9aa3b8;--line:#2c3145;--acc:#7c5cff;--acc2:#00c2a8;--ok:#22c55e;--warn:#f59e0b}
@@ -256,14 +285,27 @@ if(mail){var pre=mail.querySelector('pre');if(pre)pre.style.display=pre.style.di
 setInterval(loadInbox,5000);show();
 </script></body></html>`;
 
+const SEC_HEADERS = {
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'X-Frame-Options': 'DENY',
+  'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+};
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === '/') {
-      return new Response(PAGE_HTML, { headers: { 'Content-Type': 'text/html;charset=utf-8' } });
+      return new Response(PAGE_HTML, { headers: { 'Content-Type': 'text/html;charset=utf-8', ...SEC_HEADERS } });
     }
     if (url.pathname === '/health') return new Response('jelly mail page ok');
-    if (url.pathname.startsWith('/api/')) return api(request, env, url);
+    if (url.pathname.startsWith('/api/')) {
+      const res = await api(request, env, url);
+      const out = new Response(res.body, res);
+      for (const [k, v] of Object.entries(SEC_HEADERS)) out.headers.set(k, v);
+      return out;
+    }
     return new Response('not found', { status: 404 });
   },
 };
