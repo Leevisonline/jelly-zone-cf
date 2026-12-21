@@ -94,46 +94,165 @@ const PAGE_HTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Jelly Mail 取件</title>
 <style>
-body{font-family:-apple-system,system-ui,sans-serif;margin:0;padding:20px;max-width:640px;margin:auto;background:#111;color:#eee}
-@media(prefers-color-scheme:light){body{background:#f7f7f7;color:#111}.card{background:#fff!important}}
-.card{background:#1d1d1f;border-radius:16px;padding:16px;margin:12px 0}
-.addr{font-size:18px;font-weight:600;word-break:break-all}
-button{font-size:15px;padding:10px 16px;border-radius:10px;border:0;background:#7c5cff;color:#fff;cursor:pointer;margin:4px 4px 4px 0}
-button.sub{background:#444}
-input,select{font-size:15px;padding:10px;border-radius:10px;border:1px solid #555;background:transparent;color:inherit;margin:4px 0;width:100%;box-sizing:border-box}
-.mail{border-top:1px solid #444;padding:10px 0;cursor:pointer}
-.subj{font-weight:600}.meta{opacity:.65;font-size:13px}.code{background:#7c5cff;color:#fff;border-radius:8px;padding:2px 8px;font-weight:700}
-pre{white-space:pre-wrap;word-break:break-word;font-family:inherit}
+:root{--bg:#0f1117;--card:#1a1d27;--card2:#222636;--text:#f2f3f7;--muted:#9aa3b8;--line:#2c3145;--acc:#7c5cff;--acc2:#00c2a8;--ok:#22c55e;--warn:#f59e0b}
+@media(prefers-color-scheme:light){:root{--bg:#eef0f7;--card:#ffffff;--card2:#f3f4fb;--text:#14161f;--muted:#6b7288;--line:#e2e5f0}}
+*{box-sizing:border-box}
+body{font-family:-apple-system,system-ui,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;background:var(--bg);color:var(--text)}
+.wrap{max-width:680px;margin:0 auto;padding:18px 14px 60px}
+.hero{background:linear-gradient(135deg,#7c5cff,#00c2a8);border-radius:20px;padding:20px;color:#fff;box-shadow:0 10px 30px rgba(124,92,255,.35)}
+.hero h1{margin:0;font-size:24px;letter-spacing:.5px}
+.hero p{margin:6px 0 0;opacity:.92;font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin:14px 0;box-shadow:0 4px 18px rgba(0,0,0,.12)}
+.card h3{margin:0 0 10px;font-size:15px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.addr{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:18px;font-weight:700;word-break:break-all;background:var(--card2);border:1px dashed var(--line);border-radius:12px;padding:12px}
+button{font-size:15px;padding:10px 16px;border-radius:12px;border:0;background:linear-gradient(135deg,var(--acc),#9a7bff);color:#fff;cursor:pointer;margin:6px 6px 0 0;font-weight:600}
+button:active{transform:scale(.98)}
+button.sub{background:var(--card2);color:var(--text);border:1px solid var(--line)}
+button.small{font-size:13px;padding:6px 12px;border-radius:999px;margin:0}
+input,select{font-size:15px;padding:11px;border-radius:12px;border:1px solid var(--line);background:var(--card2);color:var(--text);margin:8px 0 0;width:100%}
+.row{display:flex;gap:8px}.row>*{flex:1}
+.meta{color:var(--muted);font-size:13px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--ok);display:inline-block;animation:pulse 1.6s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(34,197,94,.5)}70%{box-shadow:0 0 0 8px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}
+.badge{background:var(--acc);color:#fff;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:700}
+.spacer{flex:1}
+.mail{border:1px solid var(--line);border-radius:14px;padding:12px;margin:10px 0;cursor:pointer;background:var(--card2)}
+.mail:hover{border-color:var(--acc)}
+.mail.new{border-color:var(--ok);animation:glow 1.2s ease-in-out 3}
+@keyframes glow{0%,100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}50%{box-shadow:0 0 0 5px rgba(34,197,94,.35)}}
+.newtag{background:var(--ok);color:#fff;border-radius:6px;padding:1px 7px;font-size:11px;font-weight:800;vertical-align:2px}
+.subj{font-weight:700;font-size:16px;word-break:break-word}
+.code{display:inline-block;background:linear-gradient(135deg,#f59e0b,#f97316);color:#fff;border-radius:10px;padding:3px 12px;font-weight:800;font-size:18px;letter-spacing:2px;margin:6px 0 2px;cursor:pointer}
+.code small{font-size:11px;letter-spacing:0;font-weight:600;opacity:.9}
+pre{white-space:pre-wrap;word-break:break-word;font-family:inherit;background:var(--card);border-radius:10px;padding:10px;margin:10px 0 0;font-size:14px;line-height:1.55}
+.empty{text-align:center;color:var(--muted);padding:26px 10px;font-size:14px}
+.empty .big{font-size:38px;display:block;margin-bottom:8px}
+.addrItem{padding:10px 12px;border:1px solid var(--line);border-radius:12px;margin:8px 0;cursor:pointer;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px;word-break:break-all;background:var(--card2)}
+.addrItem.cur{border-color:var(--acc);outline:2px solid rgba(124,92,255,.35)}
+#alert{position:fixed;left:50%;top:14px;transform:translate(-50%,-160%);width:min(640px,calc(100% - 24px));z-index:99;background:linear-gradient(135deg,#16a34a,#00c2a8);color:#fff;border-radius:18px;padding:16px 18px;box-shadow:0 16px 44px rgba(0,0,0,.45);transition:transform .35s cubic-bezier(.2,.9,.3,1.2)}
+#alert.show{transform:translate(-50%,0)}
+#alert .t{font-size:19px;font-weight:800}
+#alert .s{margin-top:4px;font-size:14px;word-break:break-word;opacity:.96}
+#alert .bigcode{font-size:30px;font-weight:900;letter-spacing:4px;margin-top:6px}
+#alert button{background:rgba(255,255,255,.22);border:1px solid rgba(255,255,255,.55);margin-top:10px}
+#toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,80px);background:#14161f;color:#fff;padding:10px 18px;border-radius:999px;font-size:14px;z-index:100;transition:transform .3s;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+#toast.show{transform:translate(-50%,0)}
 </style></head><body>
-<h2>Jelly Mail 取件</h2>
+<div id="alert">
+<div class="t">🔔 新邮件到了</div>
+<div class="s" id="alertSubj"></div>
+<div class="bigcode" id="alertCode" style="display:none"></div>
+<div>
+<button id="alertCopy" style="display:none">📋 复制验证码</button>
+<button id="alertView">👀 查看邮件</button>
+<button id="alertClose">✕ 关闭</button>
+</div>
+</div>
+<div class="wrap">
+<div class="hero"><h1>📬 Jelly Mail 取件</h1><p>生成随机邮箱 · 新邮件自动提醒（提示音 + 弹窗）· 点验证码即可复制</p></div>
 <div class="card" id="login">
-<input id="pin" type="password" placeholder="输入 PIN" autocomplete="current-password">
+<h3>🔐 输入 PIN 进入</h3>
+<input id="pin" type="password" placeholder="PIN" autocomplete="current-password">
 <button onclick="savePin()">进入</button>
 </div>
 <div id="app" style="display:none">
 <div class="card">
+<h3>✉️ 当前邮箱</h3>
 <div class="addr" id="addr">点下面生成一个邮箱</div>
+<div class="row">
 <select id="mode"><option value="person">拟人</option><option value="tag">项目标记</option><option value="rand">纯随机</option></select>
-<input id="proj" placeholder="项目名(可选)">
+<input id="proj" placeholder="项目名（可选）">
+</div>
 <button onclick="gen()">➕ 生成新邮箱</button>
-<button class="sub" onclick="copyAddr()">📋 复制</button>
-<button class="sub" onclick="loadInbox()">🔄 刷新</button>
+<button class="sub" onclick="copyAddr()">📋 复制地址</button>
 </div>
-<div class="card"><div class="meta">收件箱(每 5 秒自动刷新)</div><div id="inbox">暂无邮件</div></div>
-<div class="card"><div class="meta">最近生成的地址(点选切换)</div><div id="addrs"></div></div>
+<div class="card" id="inboxCard">
+<h3><span class="dot"></span> 收件箱 <span class="badge" id="count">0</span>
+<span class="meta" id="checked"></span><span class="spacer"></span>
+<button class="small sub" id="soundBtn" onclick="toggleSound()"></button>
+<button class="small sub" onclick="testSound()">试听</button>
+<button class="small sub" id="notifBtn" onclick="askNotif()" style="display:none">开启系统通知</button>
+<button class="small sub" onclick="loadInbox(true)">🔄 刷新</button></h3>
+<div class="meta">每 5 秒自动检查 · 有新邮件会响提示音并弹窗 · 保持本页打开即可</div>
+<div id="inbox"><div class="empty"><span class="big">📭</span>暂无邮件，等待中…</div></div>
 </div>
+<div class="card"><h3>🕘 最近生成的地址</h3><div class="meta">点选切换查看该地址的邮件</div><div id="addrs"></div></div>
+</div>
+</div>
+<div id="toast"></div>
 <script>
-var addr='';
+var addr='', known={}, firstLoad=true, audioCtx=null, titleTimer=null, lastCode='';
 function pin(){return localStorage.getItem('jelly_pin')||''}
-function savePin(){localStorage.setItem('jelly_pin',document.getElementById('pin').value);show()}
-function show(){if(pin()){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';loadAddrs()}}
+function savePin(){localStorage.setItem('jelly_pin',document.getElementById('pin').value);unlockAudio();show()}
+function show(){if(pin()){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';loadAddrs();updateSoundBtn();updateNotifBtn()}}
 function api(p,opt){opt=opt||{};opt.headers={'x-pin':pin(),'Content-Type':'application/json'};return fetch(p,opt).then(function(r){return r.json()})}
 function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;')}
-function gen(){api('/api/generate',{method:'POST',body:JSON.stringify({mode:document.getElementById('mode').value,project:document.getElementById('proj').value})}).then(function(d){if(d.addr){setAddr(d.addr);loadAddrs()}else alert(d.error||'生成失败')})}
-function setAddr(a){addr=a;document.getElementById('addr').textContent=a;loadInbox()}
-function copyAddr(){if(addr)navigator.clipboard.writeText(addr)}
-function loadAddrs(){api('/api/addrs').then(function(d){var h='';(d.addrs||[]).forEach(function(a){h+='<div class="mail" onclick="setAddr(\\''+a.addr+'\\')">'+esc(a.addr)+(a.project?' · '+esc(a.project):'')+'</div>'});document.getElementById('addrs').innerHTML=h||'暂无';if(!addr&&d.addrs&&d.addrs[0])setAddr(d.addrs[0].addr)})}
-function loadInbox(){if(!addr)return;api('/api/inbox?addr='+encodeURIComponent(addr)).then(function(d){var h='';(d.mails||[]).forEach(function(m,i){h+='<div class="mail" onclick="var e=document.getElementById(\\'m'+i+'\\');e.style.display=e.style.display==\\'none\\'?\\'block\\':\\'none\\'"><div class="subj">'+esc(m.subject||'(无主题)')+(m.code?' <span class="code">'+m.code+'</span>':'')+'</div><div class="meta">'+esc(m.name||'')+' &lt;'+esc(m.from||'')+'&gt; · '+esc(m.time)+' UTC</div><pre id="m'+i+'" style="display:none">'+esc(m.text)+'</pre></div>'});document.getElementById('inbox').innerHTML=h||'暂无邮件,等一等自动刷新'})}
+function toast(t){var e=document.getElementById('toast');e.textContent=t;e.classList.add('show');setTimeout(function(){e.classList.remove('show')},1800)}
+function copyText(t,msg){if(!t)return;navigator.clipboard.writeText(t).then(function(){toast(msg||'已复制')})}
+// ---- 提示音 (WebAudio 合成, 无需音频文件) ----
+function soundOn(){return localStorage.getItem('jelly_sound')!=='off'}
+function updateSoundBtn(){document.getElementById('soundBtn').textContent=soundOn()?'🔊 提示音开':'🔇 提示音关'}
+function toggleSound(){localStorage.setItem('jelly_sound',soundOn()?'off':'on');updateSoundBtn();if(soundOn())testSound()}
+function unlockAudio(){try{if(!audioCtx)audioCtx=new (window.AudioContext||window.webkitAudioContext)();if(audioCtx.state==='suspended')audioCtx.resume()}catch(e){}}
+document.addEventListener('click',unlockAudio);
+function ding(freq,delay,dur){var o=audioCtx.createOscillator(),g=audioCtx.createGain();o.type='sine';o.frequency.value=freq;var t=audioCtx.currentTime+delay;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.35,t+.02);g.gain.exponentialRampToValueAtTime(.001,t+dur);o.connect(g);g.connect(audioCtx.destination);o.start(t);o.stop(t+dur+.05)}
+function playSound(){if(!soundOn())return;unlockAudio();if(!audioCtx)return;ding(880,0,.35);ding(1318,.16,.45);ding(880,.55,.35);ding(1318,.71,.6)}
+function testSound(){unlockAudio();var was=soundOn();if(!was)localStorage.setItem('jelly_sound','on');playSound();if(!was){localStorage.setItem('jelly_sound','off')}toast('🔔 提示音就是这个声音')}
+// ---- 系统通知 ----
+function updateNotifBtn(){var b=document.getElementById('notifBtn');if('Notification' in window&&Notification.permission==='default')b.style.display=''}
+function askNotif(){if('Notification' in window)Notification.requestPermission().then(function(){updateNotifBtn();toast(Notification.permission==='granted'?'系统通知已开启':'未开启系统通知')})}
+function sysNotify(m){try{if('Notification' in window&&Notification.permission==='granted'&&document.hidden){new Notification('📬 新邮件到了',{body:(m.subject||'')+(m.code?' 验证码 '+m.code:'')})}}catch(e){}}
+// ---- 新邮件提醒 ----
+function notifyNew(m){
+playSound();
+if(navigator.vibrate)navigator.vibrate([120,60,120]);
+lastCode=m.code||'';
+document.getElementById('alertSubj').textContent=(m.subject||'(无主题)')+' · 来自 '+(m.from||'');
+var c=document.getElementById('alertCode'),b=document.getElementById('alertCopy');
+if(m.code){c.textContent=m.code;c.style.display='block';b.style.display=''}else{c.style.display='none';b.style.display='none'}
+document.getElementById('alert').classList.add('show');
+sysNotify(m);
+clearInterval(titleTimer);var flip=false;
+titleTimer=setInterval(function(){document.title=flip?'Jelly Mail 取件':'🔔 新邮件到了!';flip=!flip},900);
+}
+function clearAlert(){document.getElementById('alert').classList.remove('show');clearInterval(titleTimer);document.title='Jelly Mail 取件'}
+document.getElementById('alertClose').onclick=clearAlert;
+document.getElementById('alertCopy').onclick=function(){copyText(lastCode,'验证码已复制')};
+document.getElementById('alertView').onclick=function(){clearAlert();document.getElementById('inboxCard').scrollIntoView({behavior:'smooth'})};
+window.addEventListener('focus',function(){clearInterval(titleTimer);document.title='Jelly Mail 取件'});
+// ---- 邮箱 / 收件箱 ----
+function gen(){unlockAudio();api('/api/generate',{method:'POST',body:JSON.stringify({mode:document.getElementById('mode').value,project:document.getElementById('proj').value})}).then(function(d){if(d.addr){setAddr(d.addr);loadAddrs();copyText(d.addr,'新邮箱已生成并复制')}else toast(d.error||'生成失败')})}
+function setAddr(a){addr=a;known={};firstLoad=true;document.getElementById('addr').textContent=a;clearAlert();loadInbox();markCur()}
+function copyAddr(){copyText(addr,'地址已复制')}
+function markCur(){var els=document.querySelectorAll('.addrItem');els.forEach(function(e){e.classList.toggle('cur',e.getAttribute('data-addr')===addr)})}
+function loadAddrs(){api('/api/addrs').then(function(d){var h='';(d.addrs||[]).forEach(function(a){h+='<div class="addrItem" data-addr="'+esc(a.addr)+'">'+esc(a.addr)+(a.project?' <span class="meta">· '+esc(a.project)+'</span>':'')+'</div>'});document.getElementById('addrs').innerHTML=h||'<div class="empty">暂无</div>';if(!addr&&d.addrs&&d.addrs[0])setAddr(d.addrs[0].addr);markCur()})}
+function loadInbox(manual){if(!addr)return;api('/api/inbox?addr='+encodeURIComponent(addr)).then(function(d){
+var mails=d.mails||[];
+document.getElementById('count').textContent=mails.length;
+var now=new Date();document.getElementById('checked').textContent='· 已检查 '+now.toTimeString().slice(0,8);
+var fresh=[];
+mails.forEach(function(m){if(!known[m.id]){fresh.push(m);known[m.id]=1}});
+var h='';
+mails.forEach(function(m,i){
+var isNew=!firstLoad&&fresh.indexOf(m)>=0;
+h+='<div class="mail'+(isNew?' new':'')+'" data-i="'+i+'">'
++'<div class="subj">'+(isNew?'<span class="newtag">NEW</span> ':'')+esc(m.subject||'(无主题)')+'</div>'
++(m.code?'<div><span class="code" data-code="'+esc(m.code)+'">'+esc(m.code)+' <small>点我复制</small></span></div>':'')
++'<div class="meta">'+esc(m.name||'')+' &lt;'+esc(m.from||'')+'&gt; · '+esc(m.time)+' UTC</div>'
++'<pre id="m'+i+'" style="display:none">'+esc(m.text)+'</pre></div>'});
+document.getElementById('inbox').innerHTML=h||'<div class="empty"><span class="big">📭</span>暂无邮件，等待中…<br>邮件到达会自动响铃提醒</div>';
+if(!firstLoad&&fresh.length)notifyNew(fresh[0]);
+if(manual)toast('已刷新，共 '+mails.length+' 封');
+firstLoad=false;
+}).catch(function(){document.getElementById('checked').textContent='· 检查失败，稍后重试'})}
+document.addEventListener('click',function(e){
+var code=e.target.closest?e.target.closest('[data-code]'):null;
+if(code){e.stopPropagation();copyText(code.getAttribute('data-code'),'验证码已复制');return}
+var item=e.target.closest?e.target.closest('.addrItem'):null;
+if(item){setAddr(item.getAttribute('data-addr'));return}
+var mail=e.target.closest?e.target.closest('.mail'):null;
+if(mail){var pre=mail.querySelector('pre');if(pre)pre.style.display=pre.style.display==='none'?'block':'none'}
+});
 setInterval(loadInbox,5000);show();
 </script></body></html>`;
 
