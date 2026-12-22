@@ -359,7 +359,7 @@ input,select{font-size:15px;padding:11px;border-radius:12px;border:1px solid var
 .attlink{display:block;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin:8px 0;color:var(--text);text-decoration:none;background:var(--card);word-break:break-all;font-size:14px}
 .linkrow{display:flex;gap:8px;align-items:center;margin:8px 0}
 .linkrow a{flex:1;color:var(--acc);word-break:break-all;font-size:14px}
-.mailframe{width:100%;height:65vh;border:1px solid var(--line);border-radius:10px;background:#fff;margin-top:8px}
+.mailframe{width:100%;height:70vh;border:1px solid var(--line);border-radius:10px;background:#fff;margin-top:8px}
 .openhint{color:var(--acc);font-size:12px;font-weight:700;margin-top:6px}
 pre{white-space:pre-wrap;word-break:break-word;font-family:inherit;background:var(--card);border-radius:10px;padding:10px;margin:10px 0 0;font-size:14px;line-height:1.55}
 .empty{text-align:center;color:var(--muted);padding:26px 10px;font-size:14px}
@@ -464,22 +464,23 @@ function setAddr(a){addr=a;known={};firstLoad=true;lastMails=[];lastSig='';openI
 function copyAddr(){copyText(addr,'地址已复制')}
 function markCur(){var els=document.querySelectorAll('.addrItem');els.forEach(function(e){e.classList.toggle('cur',e.getAttribute('data-addr')===addr)})}
 function loadAddrs(){api('/api/addrs').then(function(d){var h='';(d.addrs||[]).forEach(function(a){h+='<div class="addrItem" data-addr="'+esc(a.addr)+'">'+esc(a.addr)+(a.project?' <span class="meta">· '+esc(a.project)+'</span>':'')+'</div>'});document.getElementById('addrs').innerHTML=h||'<div class="empty">暂无</div>';if(!addr&&d.addrs&&d.addrs[0])setAddr(d.addrs[0].addr);markCur()})}
-function fitFrame(f){try{var d=f.contentDocument;if(d&&d.body)f.style.height=Math.min(1400,Math.max(320,d.body.scrollHeight+24))+'px'}catch(e){}}
+function fitFrame(f){function fit(){try{var d=f.contentDocument;if(d&&d.body)f.style.height=Math.min(2200,Math.max(320,d.body.scrollHeight+24))+'px'}catch(e){}}fit();setTimeout(fit,800);setTimeout(fit,2000)}
 function detailHtml(m){
 var d=detailCache[m.id];
 if(!d)return '<div class="detail"><div class="meta">正在打开邮件…</div></div>';
 if(d.error)return '<div class="detail"><div class="meta">打开失败：'+esc(d.error)+'，再点一次重试</div></div>';
 var h='<div class="detail">';
-if(d.images&&d.images.length){h+='<div class="hint">🖼 图片 / 二维码（点图放大，长按可保存）</div>';
-d.images.forEach(function(u){h+='<a href="'+esc(u)+'" target="_blank" rel="noopener"><img class="mailimg" src="'+esc(u)+'" alt="邮件图片"></a>'})}
+if(d.htmlUrl){
+// 有 HTML 原件就直接显示原始邮件，不再堆抽取的文字/图片/链接
+h+='<iframe class="mailframe" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" src="'+esc(d.htmlUrl)+'" onload="fitFrame(this)"></iframe>';
+}else{
+if(d.images&&d.images.length)d.images.forEach(function(u){h+='<a href="'+esc(u)+'" target="_blank" rel="noopener"><img class="mailimg" src="'+esc(u)+'" alt="邮件图片"></a>'});
 if(d.text)h+='<pre>'+esc(d.text)+'</pre>';
-if(d.attachments&&d.attachments.length){h+='<div class="hint">📎 附件</div>';
+if(!d.text&&!(d.images&&d.images.length))h+='<div class="meta">这封邮件没有可显示的正文</div>';
+}
+if(d.attachments&&d.attachments.length){
 d.attachments.forEach(function(a){h+='<a class="attlink" href="'+esc(a.url)+'" target="_blank" rel="noopener">📎 '+esc(a.name)+(a.size?' · '+Math.max(1,Math.round(a.size/1024))+' KB':'')+'</a>'})}
-if(d.htmlUrl)h+='<div class="hint">📄 原始邮件（二维码一般在这里）</div><iframe class="mailframe" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" src="'+esc(d.htmlUrl)+'" onload="fitFrame(this)"></iframe>';
-if(d.links&&d.links.length){h+='<div class="hint">🔗 邮件里的链接</div>';
-d.links.forEach(function(l){h+='<div class="linkrow"><a href="'+esc(l.url)+'" target="_blank" rel="noopener">'+esc(l.text)+'</a><button class="small sub" data-copy="'+esc(l.url)+'">复制</button></div>'})}
-if(!d.text&&!(d.images&&d.images.length)&&!(d.attachments&&d.attachments.length))h+='<div class="meta">这封邮件没有可显示的正文</div>';
-h+='<button class="small sub" data-close="1" style="margin-top:12px">▲ 收起这封邮件</button>';
+h+='<button class="small sub" data-close="1" style="margin-top:12px">▲ 收起</button>';
 return h+'</div>';
 }
 function renderInbox(freshIds){
@@ -490,7 +491,7 @@ h+='<div class="mail'+(isNew?' new':'')+'" data-id="'+m.id+'">'
 +'<div class="subj">'+(isNew?'<span class="newtag">NEW</span> ':'')+esc(m.subject||'(无主题)')+'</div>'
 +(m.code?'<div><span class="code" data-code="'+esc(m.code)+'">'+esc(m.code)+' <small>点我复制</small></span></div>':'')
 +'<div class="meta">'+esc(m.name||'')+' &lt;'+esc(m.from||'')+'&gt; · '+esc(m.time)+' UTC</div>'
-+'<div class="openhint">'+(openId===m.id?'▲ 点此收起':'▼ 点开看正文'+(m.htmlLen?' / 二维码 / 附件':''))+'</div>'
++'<div class="openhint">'+(openId===m.id?'▲ 点此收起':'▼ 点开看邮件')+'</div>'
 +(openId===m.id?detailHtml(m):'')
 +'</div>'});
 document.getElementById('inbox').innerHTML=h||'<div class="empty"><span class="big">📭</span>暂无邮件，等待中…<br>邮件到达会自动响铃提醒</div>';
