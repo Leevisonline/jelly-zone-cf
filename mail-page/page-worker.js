@@ -1,4 +1,4 @@
-const DEFAULT_DOMAINS = ['062450.xyz', 'jelly.us.ci', 'nordly.cc.cd', 'kivon.ccwu.cc', 'orlan.cc.cd', 'maildrop.cc.cd', 'linkmesh.pp.ua', 'linknode.pp.ua'];
+const DEFAULT_DOMAINS = ['jelly.us.ci', 'nordly.cc.cd', 'kivon.ccwu.cc', 'orlan.cc.cd', 'maildrop.cc.cd', 'linkmesh.pp.ua', 'linknode.pp.ua'];
 const INBOX_URL = 'https://mail.062450.xyz';
 const FIRST = ['alex','ryan','emma','lucas','mia','noah','ava','ethan','lily','owen','ruby','leo','nina','adam','sara','ivan','zoe','max','ella','hugo','clara','felix','maya','oscar','tara','victor','wendy','yuki','kenji','priya'];
 const LAST = ['morgan','kim','park','lee','wang','chen','liu','tanaka','sato','brown','wilson','taylor','moore','clark','hall','young','king','wright','scott','green','adams','baker','hill','ross','ward','cox','reed','bell','gray','webb'];
