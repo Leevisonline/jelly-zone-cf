@@ -120,10 +120,10 @@ function extractImages(html, attByCid) {
   return out;
 }
 // 服务端把图片抓下来内嵌成 data URI: 绕开防盗链 / http 混合内容 / 附件公开链接失效
-async function inlineImages(urls) {
+async function inlineImages(urls, limit = 10) {
   const out = [];
   let total = 0;
-  for (const u of urls.slice(0, 10)) {
+  for (const u of urls.slice(0, limit)) {
     if (u.startsWith('data:')) { out.push(u); continue; }
     try {
       const resp = await fetch(u, { signal: AbortSignal.timeout(8000), redirect: 'follow' });
@@ -148,6 +148,34 @@ async function mailHtmlToken(env, id, addr, exp) {
     { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${id}|${addr}|${exp}`));
   return [...new Uint8Array(sig)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+// 原始邮件里的外链图: 服务端抓下来内嵌, 绕开防盗链/http混合内容/相对路径
+async function inlineMailHtmlImages(html, attByCid) {
+  let h = String(html || '');
+  const srcs = [];
+  const seen = new Set();
+  const collect = raw => {
+    const u = (raw || '').trim();
+    if (u && !seen.has(u) && srcs.length < 15) { seen.add(u); srcs.push(u); }
+  };
+  let m;
+  const imgRe = /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi;
+  while ((m = imgRe.exec(h))) collect(m[1] || m[2] || m[3]);
+  const bgRe = /url\(\s*["']?([^"')]+)["']?\s*\)/gi;
+  while ((m = bgRe.exec(h))) collect(m[1]);
+  if (!srcs.length) return h;
+  const resolved = srcs.map(u => resolveMailUrl(u, attByCid));
+  const inlined = await inlineImages(resolved.filter(Boolean), 15);
+  let i = 0;
+  const map = {};
+  srcs.forEach((u, idx) => { if (resolved[idx]) map[u] = inlined[i++]; });
+  for (const [raw, data] of Object.entries(map)) {
+    if (!data || data === raw) continue;
+    h = h.split(raw).join(data);
+    const dec = decodeEnt(raw);
+    if (dec !== raw) h = h.split(dec).join(data);
+  }
+  return h;
 }
 function sanitizeMailHtml(html, attByCid) {
   let h = String(html || '');
@@ -213,7 +241,7 @@ async function api(request, env, url) {
     for (const a of atts) {
       if (a.content_id) attByCid[String(a.content_id).replace(/^<|>$/g, '')] = a;
     }
-    return new Response(sanitizeMailHtml(r.content, attByCid), {
+    return new Response(sanitizeMailHtml(await inlineMailHtmlImages(r.content, attByCid), attByCid), {
       headers: {
         'Content-Type': 'text/html;charset=utf-8',
         'Cache-Control': 'no-store',
