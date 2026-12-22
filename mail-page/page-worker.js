@@ -60,6 +60,67 @@ async function pinFailRecord(request, count) {
   } catch {}
 }
 
+// ---------- 邮件详情: HTML 正文里的图片/二维码/链接/附件 ----------
+// 列表只查纯文本, 带二维码的激活邮件多是 HTML-only, 必须单独取 content
+const MAIL_ORIGIN = 'https://mail.062450.xyz';
+function decodeEnt(t) {
+  return String(t || '')
+    .replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&nbsp;/gi, ' ')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)));
+}
+function stripHtml(html) {
+  return decodeEnt(String(html || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr|li|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, ' '))
+    .replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
+}
+function resolveMailUrl(src, attByCid) {
+  let u = decodeEnt(src || '').trim();
+  if (!u) return '';
+  if (u.startsWith('{{domain}}')) return MAIL_ORIGIN + '/' + u.slice(10).replace(/^\/+/, '');
+  if (/^cid:/i.test(u)) {
+    const att = attByCid[u.slice(4).replace(/^<|>$/g, '')];
+    return att ? MAIL_ORIGIN + '/' + String(att.key).replace(/^\/+/, '') : '';
+  }
+  if (u.startsWith('//')) return 'https:' + u;
+  if (u.startsWith('/')) return MAIL_ORIGIN + u;
+  if (/^data:image\//i.test(u)) return u.length <= 2000000 ? u : '';
+  if (/^https?:\/\//i.test(u)) return u;
+  return '';
+}
+function extractImages(html, attByCid) {
+  const out = [], seen = new Set();
+  const re = /<img\b[^>]*>/gi;
+  let m;
+  while ((m = re.exec(html || '')) && out.length < 20) {
+    const tag = m[0];
+    const src = (tag.match(/\bsrc\s*=\s*["']([^"']+)["']/i) || [])[1] || '';
+    const w = parseInt((tag.match(/\bwidth\s*=\s*["']?(\d+)/i) || [])[1] || '0', 10);
+    const h = parseInt((tag.match(/\bheight\s*=\s*["']?(\d+)/i) || [])[1] || '0', 10);
+    if (w > 0 && w <= 2 && h > 0 && h <= 2) continue; // 跟踪像素
+    const url = resolveMailUrl(src, attByCid);
+    if (url && !seen.has(url)) { seen.add(url); out.push(url); }
+  }
+  return out;
+}
+function extractLinks(html) {
+  const out = [], seen = new Set();
+  const re = /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html || '')) && out.length < 30) {
+    const url = decodeEnt(m[1]).trim();
+    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    out.push({ url, text: stripHtml(m[2]).slice(0, 80) || url });
+  }
+  return out;
+}
+
 function extractCode(subject, text) {
   const s = `${subject || ''} ${text || ''}`;
   const m = s.match(/(?:验证码|校验码|code|otp|pin)[^\d]{0,12}(\d{4,8})/i) || s.match(/\b(\d{6})\b/);
@@ -95,7 +156,8 @@ async function api(request, env, url) {
     const addr = (url.searchParams.get('addr') || '').toLowerCase();
     if (!addr.includes('@')) return Response.json({ error: 'addr 不对' }, { status: 400 });
     const { results } = await env.DB.prepare(
-      `SELECT email_id, send_email, name, subject, to_email, recipient, create_time, text
+      `SELECT email_id, send_email, name, subject, to_email, recipient, create_time, text,
+              length(coalesce(content, '')) AS html_len
        FROM email WHERE type = 0 AND is_del = 0 AND (lower(to_email) = ? OR lower(recipient) LIKE ?)
        ORDER BY email_id DESC LIMIT 20`
     ).bind(addr, `%${addr}%`).all();
@@ -103,8 +165,49 @@ async function api(request, env, url) {
       mails: results.map(r => ({
         id: r.email_id, from: r.send_email, name: r.name, subject: r.subject,
         time: r.create_time, text: (r.text || '').slice(0, 4000),
+        htmlLen: r.html_len || 0,
         code: extractCode(r.subject, r.text),
       })),
+    });
+  }
+
+  if (url.pathname === '/api/mail') {
+    const addr = (url.searchParams.get('addr') || '').toLowerCase();
+    const id = parseInt(url.searchParams.get('id') || '0', 10);
+    if (!addr.includes('@') || !id) return Response.json({ error: '参数不对' }, { status: 400 });
+    const r = await env.DB.prepare(
+      `SELECT email_id, send_email, name, subject, create_time, text, content
+       FROM email WHERE email_id = ? AND type = 0 AND is_del = 0
+         AND (lower(to_email) = ? OR lower(recipient) LIKE ?)`
+    ).bind(id, addr, `%${addr}%`).first();
+    if (!r) return Response.json({ error: '邮件不存在' }, { status: 404 });
+    let atts = [];
+    try {
+      const q = await env.DB.prepare(
+        `SELECT att_id, key, filename, mime_type, size, content_id
+         FROM attachments WHERE email_id = ? ORDER BY att_id`
+      ).bind(id).all();
+      atts = q.results || [];
+    } catch { atts = []; }
+    const attByCid = {};
+    for (const a of atts) {
+      if (a.content_id) attByCid[String(a.content_id).replace(/^<|>$/g, '')] = a;
+    }
+    const images = extractImages(r.content, attByCid);
+    const attachments = atts.map(a => ({
+      name: a.filename || '附件', mime: a.mime_type || '', size: a.size || 0,
+      url: MAIL_ORIGIN + '/' + String(a.key).replace(/^\/+/, ''),
+    }));
+    // 图片附件 (如二维码 PNG) 直接并入图片区显示
+    for (const a of attachments) {
+      if (/^image\//i.test(a.mime) && !images.includes(a.url)) images.push(a.url);
+    }
+    const bodyText = (r.text || '').trim() || stripHtml(r.content);
+    return Response.json({
+      id: r.email_id, subject: r.subject, from: r.send_email, name: r.name,
+      time: r.create_time, text: bodyText.slice(0, 20000),
+      images, links: extractLinks(r.content), attachments,
+      code: extractCode(r.subject, bodyText),
     });
   }
 
@@ -153,6 +256,13 @@ input,select{font-size:15px;padding:11px;border-radius:12px;border:1px solid var
 .subj{font-weight:700;font-size:16px;word-break:break-word}
 .code{display:inline-block;background:linear-gradient(135deg,#f59e0b,#f97316);color:#fff;border-radius:10px;padding:3px 12px;font-weight:800;font-size:18px;letter-spacing:2px;margin:6px 0 2px;cursor:pointer}
 .code small{font-size:11px;letter-spacing:0;font-weight:600;opacity:.9}
+.detail{margin-top:10px;border-top:1px dashed var(--line);padding-top:10px;cursor:default}
+.detail .hint{color:var(--muted);font-size:12px;margin:8px 0 4px}
+.mailimg{display:block;max-width:100%;height:auto;border-radius:10px;margin:8px auto;background:#fff}
+.attlink{display:block;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin:8px 0;color:var(--text);text-decoration:none;background:var(--card);word-break:break-all;font-size:14px}
+.linkrow{display:flex;gap:8px;align-items:center;margin:8px 0}
+.linkrow a{flex:1;color:var(--acc);word-break:break-all;font-size:14px}
+.openhint{color:var(--acc);font-size:12px;font-weight:700;margin-top:6px}
 pre{white-space:pre-wrap;word-break:break-word;font-family:inherit;background:var(--card);border-radius:10px;padding:10px;margin:10px 0 0;font-size:14px;line-height:1.55}
 .empty{text-align:center;color:var(--muted);padding:26px 10px;font-size:14px}
 .empty .big{font-size:38px;display:block;margin-bottom:8px}
@@ -211,11 +321,12 @@ pre{white-space:pre-wrap;word-break:break-word;font-family:inherit;background:va
 <div id="toast"></div>
 <script>
 var addr='', known={}, firstLoad=true, audioCtx=null, titleTimer=null, lastCode='';
+var lastMails=[], lastSig='', openId=0, detailCache={};
 function pin(){return localStorage.getItem('jelly_pin')||''}
 function savePin(){localStorage.setItem('jelly_pin',document.getElementById('pin').value);unlockAudio();show()}
 function show(){if(pin()){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';loadAddrs();updateSoundBtn();updateNotifBtn()}}
 function api(p,opt){opt=opt||{};opt.headers={'x-pin':pin(),'Content-Type':'application/json'};return fetch(p,opt).then(function(r){return r.json()})}
-function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;')}
+function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;')}
 function toast(t){var e=document.getElementById('toast');e.textContent=t;e.classList.add('show');setTimeout(function(){e.classList.remove('show')},1800)}
 function copyText(t,msg){if(!t)return;navigator.clipboard.writeText(t).then(function(){toast(msg||'已复制')})}
 // ---- 提示音 (WebAudio 合成, 无需音频文件) ----
@@ -251,36 +362,72 @@ document.getElementById('alertView').onclick=function(){clearAlert();document.ge
 window.addEventListener('focus',function(){clearInterval(titleTimer);document.title='Jelly Mail 取件'});
 // ---- 邮箱 / 收件箱 ----
 function gen(){unlockAudio();api('/api/generate',{method:'POST',body:JSON.stringify({mode:document.getElementById('mode').value,project:document.getElementById('proj').value})}).then(function(d){if(d.addr){setAddr(d.addr);loadAddrs();copyText(d.addr,'新邮箱已生成并复制')}else toast(d.error||'生成失败')})}
-function setAddr(a){addr=a;known={};firstLoad=true;document.getElementById('addr').textContent=a;clearAlert();loadInbox();markCur()}
+function setAddr(a){addr=a;known={};firstLoad=true;lastMails=[];lastSig='';openId=0;detailCache={};document.getElementById('addr').textContent=a;clearAlert();loadInbox();markCur()}
 function copyAddr(){copyText(addr,'地址已复制')}
 function markCur(){var els=document.querySelectorAll('.addrItem');els.forEach(function(e){e.classList.toggle('cur',e.getAttribute('data-addr')===addr)})}
 function loadAddrs(){api('/api/addrs').then(function(d){var h='';(d.addrs||[]).forEach(function(a){h+='<div class="addrItem" data-addr="'+esc(a.addr)+'">'+esc(a.addr)+(a.project?' <span class="meta">· '+esc(a.project)+'</span>':'')+'</div>'});document.getElementById('addrs').innerHTML=h||'<div class="empty">暂无</div>';if(!addr&&d.addrs&&d.addrs[0])setAddr(d.addrs[0].addr);markCur()})}
+function detailHtml(m){
+var d=detailCache[m.id];
+if(!d)return '<div class="detail"><div class="meta">正在打开邮件…</div></div>';
+if(d.error)return '<div class="detail"><div class="meta">打开失败：'+esc(d.error)+'，再点一次重试</div></div>';
+var h='<div class="detail">';
+if(d.images&&d.images.length){h+='<div class="hint">🖼 图片 / 二维码（点图放大，长按可保存）</div>';
+d.images.forEach(function(u){h+='<a href="'+esc(u)+'" target="_blank" rel="noopener"><img class="mailimg" src="'+esc(u)+'" alt="邮件图片"></a>'})}
+if(d.text)h+='<pre>'+esc(d.text)+'</pre>';
+if(d.attachments&&d.attachments.length){h+='<div class="hint">📎 附件</div>';
+d.attachments.forEach(function(a){h+='<a class="attlink" href="'+esc(a.url)+'" target="_blank" rel="noopener">📎 '+esc(a.name)+(a.size?' · '+Math.max(1,Math.round(a.size/1024))+' KB':'')+'</a>'})}
+if(d.links&&d.links.length){h+='<div class="hint">🔗 邮件里的链接</div>';
+d.links.forEach(function(l){h+='<div class="linkrow"><a href="'+esc(l.url)+'" target="_blank" rel="noopener">'+esc(l.text)+'</a><button class="small sub" data-copy="'+esc(l.url)+'">复制</button></div>'})}
+if(!d.text&&!(d.images&&d.images.length)&&!(d.attachments&&d.attachments.length))h+='<div class="meta">这封邮件没有可显示的正文</div>';
+return h+'</div>';
+}
+function renderInbox(freshIds){
+var h='';
+lastMails.forEach(function(m){
+var isNew=freshIds&&freshIds.indexOf(m.id)>=0;
+h+='<div class="mail'+(isNew?' new':'')+'" data-id="'+m.id+'">'
++'<div class="subj">'+(isNew?'<span class="newtag">NEW</span> ':'')+esc(m.subject||'(无主题)')+'</div>'
++(m.code?'<div><span class="code" data-code="'+esc(m.code)+'">'+esc(m.code)+' <small>点我复制</small></span></div>':'')
++'<div class="meta">'+esc(m.name||'')+' &lt;'+esc(m.from||'')+'&gt; · '+esc(m.time)+' UTC</div>'
++'<div class="openhint">'+(openId===m.id?'▲ 点此收起':'▼ 点开看正文'+(m.htmlLen?' / 二维码 / 附件':''))+'</div>'
++(openId===m.id?detailHtml(m):'')
++'</div>'});
+document.getElementById('inbox').innerHTML=h||'<div class="empty"><span class="big">📭</span>暂无邮件，等待中…<br>邮件到达会自动响铃提醒</div>';
+}
 function loadInbox(manual){if(!addr)return;api('/api/inbox?addr='+encodeURIComponent(addr)).then(function(d){
 var mails=d.mails||[];
 document.getElementById('count').textContent=mails.length;
 var now=new Date();document.getElementById('checked').textContent='· 已检查 '+now.toTimeString().slice(0,8);
 var fresh=[];
 mails.forEach(function(m){if(!known[m.id]){fresh.push(m);known[m.id]=1}});
-var h='';
-mails.forEach(function(m,i){
-var isNew=!firstLoad&&fresh.indexOf(m)>=0;
-h+='<div class="mail'+(isNew?' new':'')+'" data-i="'+i+'">'
-+'<div class="subj">'+(isNew?'<span class="newtag">NEW</span> ':'')+esc(m.subject||'(无主题)')+'</div>'
-+(m.code?'<div><span class="code" data-code="'+esc(m.code)+'">'+esc(m.code)+' <small>点我复制</small></span></div>':'')
-+'<div class="meta">'+esc(m.name||'')+' &lt;'+esc(m.from||'')+'&gt; · '+esc(m.time)+' UTC</div>'
-+'<pre id="m'+i+'" style="display:none">'+esc(m.text)+'</pre></div>'});
-document.getElementById('inbox').innerHTML=h||'<div class="empty"><span class="big">📭</span>暂无邮件，等待中…<br>邮件到达会自动响铃提醒</div>';
+var sig=mails.map(function(m){return m.id}).join(',');
+if(sig!==lastSig||manual){
+lastSig=sig;lastMails=mails;
+renderInbox(firstLoad?[]:fresh.map(function(m){return m.id}));
+}
 if(!firstLoad&&fresh.length)notifyNew(fresh[0]);
 if(manual)toast('已刷新，共 '+mails.length+' 封');
 firstLoad=false;
 }).catch(function(){document.getElementById('checked').textContent='· 检查失败，稍后重试'})}
+function toggleMail(id){
+if(openId===id){openId=0;renderInbox([]);return}
+openId=id;renderInbox([]);
+if(detailCache[id]&&!detailCache[id].error)return;
+delete detailCache[id];
+api('/api/mail?addr='+encodeURIComponent(addr)+'&id='+id).then(function(d){
+detailCache[id]=d;if(openId===id)renderInbox([]);
+}).catch(function(){detailCache[id]={error:'网络错误'};if(openId===id)renderInbox([])});
+}
 document.addEventListener('click',function(e){
 var code=e.target.closest?e.target.closest('[data-code]'):null;
 if(code){e.stopPropagation();copyText(code.getAttribute('data-code'),'验证码已复制');return}
 var item=e.target.closest?e.target.closest('.addrItem'):null;
 if(item){setAddr(item.getAttribute('data-addr'));return}
+var cp=e.target.closest?e.target.closest('[data-copy]'):null;
+if(cp){e.stopPropagation();copyText(cp.getAttribute('data-copy'),'链接已复制');return}
+if(e.target.closest&&e.target.closest('.detail a'))return;
 var mail=e.target.closest?e.target.closest('.mail'):null;
-if(mail){var pre=mail.querySelector('pre');if(pre)pre.style.display=pre.style.display==='none'?'block':'none'}
+if(mail)toggleMail(parseInt(mail.getAttribute('data-id'),10));
 });
 setInterval(loadInbox,5000);show();
 </script></body></html>`;
@@ -290,7 +437,7 @@ const SEC_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY',
-  'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src https: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
 
 export default {
