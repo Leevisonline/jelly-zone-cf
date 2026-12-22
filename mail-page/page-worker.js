@@ -95,18 +95,78 @@ function resolveMailUrl(src, attByCid) {
 }
 function extractImages(html, attByCid) {
   const out = [], seen = new Set();
+  const push = src => {
+    const url = resolveMailUrl(src, attByCid);
+    if (url && !seen.has(url) && out.length < 20) { seen.add(url); out.push(url); }
+  };
   const re = /<img\b[^>]*>/gi;
   let m;
-  while ((m = re.exec(html || '')) && out.length < 20) {
+  while ((m = re.exec(html || ''))) {
     const tag = m[0];
-    const src = (tag.match(/\bsrc\s*=\s*["']([^"']+)["']/i) || [])[1] || '';
     const w = parseInt((tag.match(/\bwidth\s*=\s*["']?(\d+)/i) || [])[1] || '0', 10);
     const h = parseInt((tag.match(/\bheight\s*=\s*["']?(\d+)/i) || [])[1] || '0', 10);
     if (w > 0 && w <= 2 && h > 0 && h <= 2) continue; // 跟踪像素
-    const url = resolveMailUrl(src, attByCid);
-    if (url && !seen.has(url)) { seen.add(url); out.push(url); }
+    push((tag.match(/\bsrc\s*=\s*["']([^"']+)["']/i) || [])[1]
+      || (tag.match(/\bsrc\s*=\s*([^\s>]+)/i) || [])[1]
+      || (tag.match(/\bdata-src\s*=\s*["']([^"']+)["']/i) || [])[1] || '');
+    const srcset = (tag.match(/\bsrcset\s*=\s*["']([^"']+)["']/i) || [])[1];
+    if (srcset) push(srcset.split(',')[0].trim().split(/\s+/)[0]);
+  }
+  // 背景图 (style="background-image:url(...)" / background="...")
+  const bg = /url\(\s*["']?([^"')]+)["']?\s*\)/gi;
+  while ((m = bg.exec(html || ''))) push(m[1]);
+  const bgAttr = /\bbackground\s*=\s*["']([^"']+)["']/gi;
+  while ((m = bgAttr.exec(html || ''))) push(m[1]);
+  return out;
+}
+// 服务端把图片抓下来内嵌成 data URI: 绕开防盗链 / http 混合内容 / 附件公开链接失效
+async function inlineImages(urls) {
+  const out = [];
+  let total = 0;
+  for (const u of urls.slice(0, 10)) {
+    if (u.startsWith('data:')) { out.push(u); continue; }
+    try {
+      const resp = await fetch(u, { signal: AbortSignal.timeout(8000), redirect: 'follow' });
+      const type = (resp.headers.get('content-type') || '').split(';')[0].trim();
+      if (!resp.ok || !/^image\//i.test(type)) { out.push(u); continue; }
+      const buf = await resp.arrayBuffer();
+      if (buf.byteLength > 1500000 || total + buf.byteLength > 3000000) { out.push(u); continue; }
+      total += buf.byteLength;
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 32768) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+      }
+      out.push(`data:${type};base64,${btoa(bin)}`);
+    } catch { out.push(u); }
   }
   return out;
+}
+// 原始 HTML 邮件的临时签名链接 (iframe 无法带 PIN 头, 用 10 分钟 HMAC token)
+async function mailHtmlToken(env, id, addr, exp) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.PAGE_PIN),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${id}|${addr}|${exp}`));
+  return [...new Uint8Array(sig)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function sanitizeMailHtml(html, attByCid) {
+  let h = String(html || '');
+  h = h.replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<(iframe|object|embed|form|base|link|meta\b[^>]*http-equiv)[\s\S]*?(?:<\/\1>|\/?>)/gi, '')
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1=$2#$2');
+  h = h.split('{{domain}}').join(MAIL_ORIGIN + '/');
+  h = h.replace(/(src\s*=\s*["'])cid:([^"']+)(["'])/gi, (m0, a, cid, b) => {
+    const att = attByCid[cid.replace(/^<|>$/g, '')];
+    return att ? a + MAIL_ORIGIN + '/' + String(att.key).replace(/^\/+/, '') + b : m0;
+  });
+  const inject = '<meta name="viewport" content="width=device-width,initial-scale=1">'
+    + '<style>html,body{margin:0;padding:8px;background:#fff;color:#111;'
+    + 'font-family:-apple-system,system-ui,sans-serif;word-break:break-word}'
+    + 'img{max-width:100%!important;height:auto!important}table{max-width:100%!important}</style>';
+  if (/<head[^>]*>/i.test(h)) h = h.replace(/<head[^>]*>/i, m0 => m0 + inject);
+  else h = inject + h;
+  return h;
 }
 function extractLinks(html) {
   const out = [], seen = new Set();
@@ -129,6 +189,39 @@ function extractCode(subject, text) {
 
 async function api(request, env, url) {
   if (!env.PAGE_PIN) return Response.json({ error: 'PAGE_PIN 未设置' }, { status: 503 });
+  if (url.pathname === '/api/mailhtml') {
+    const addr = (url.searchParams.get('addr') || '').toLowerCase();
+    const id = parseInt(url.searchParams.get('id') || '0', 10);
+    const exp = parseInt(url.searchParams.get('exp') || '0', 10);
+    const t = url.searchParams.get('t') || '';
+    if (!id || !addr.includes('@') || exp < Date.now()
+      || t !== await mailHtmlToken(env, id, addr, exp)) {
+      return new Response('链接已过期, 回取件页重新点开这封邮件', { status: 403 });
+    }
+    const r = await env.DB.prepare(
+      `SELECT content FROM email WHERE email_id = ? AND type = 0 AND is_del = 0
+         AND (lower(to_email) = ? OR lower(recipient) LIKE ?)`
+    ).bind(id, addr, `%${addr}%`).first();
+    if (!r) return new Response('邮件不存在', { status: 404 });
+    let atts = [];
+    try {
+      const q = await env.DB.prepare(
+        'SELECT key, content_id FROM attachments WHERE email_id = ?').bind(id).all();
+      atts = q.results || [];
+    } catch { atts = []; }
+    const attByCid = {};
+    for (const a of atts) {
+      if (a.content_id) attByCid[String(a.content_id).replace(/^<|>$/g, '')] = a;
+    }
+    return new Response(sanitizeMailHtml(r.content, attByCid), {
+      headers: {
+        'Content-Type': 'text/html;charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+        'Content-Security-Policy': "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline' https:; font-src https: data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+      },
+    });
+  }
   if (!pinOk(request, env)) {
     const fails = await pinFailCount(request);
     if (fails >= 10) return Response.json({ error: '尝试太多次, 10 分钟后再试' }, { status: 429 });
@@ -203,10 +296,14 @@ async function api(request, env, url) {
       if (/^image\//i.test(a.mime) && !images.includes(a.url)) images.push(a.url);
     }
     const bodyText = (r.text || '').trim() || stripHtml(r.content);
+    const exp = Date.now() + 10 * 60 * 1000;
+    const token = r.content ? await mailHtmlToken(env, id, addr, exp) : '';
     return Response.json({
       id: r.email_id, subject: r.subject, from: r.send_email, name: r.name,
       time: r.create_time, text: bodyText.slice(0, 20000),
-      images, links: extractLinks(r.content), attachments,
+      images: await inlineImages(images),
+      links: extractLinks(r.content), attachments,
+      htmlUrl: token ? `/api/mailhtml?id=${id}&addr=${encodeURIComponent(addr)}&exp=${exp}&t=${token}` : '',
       code: extractCode(r.subject, bodyText),
     });
   }
@@ -262,6 +359,7 @@ input,select{font-size:15px;padding:11px;border-radius:12px;border:1px solid var
 .attlink{display:block;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin:8px 0;color:var(--text);text-decoration:none;background:var(--card);word-break:break-all;font-size:14px}
 .linkrow{display:flex;gap:8px;align-items:center;margin:8px 0}
 .linkrow a{flex:1;color:var(--acc);word-break:break-all;font-size:14px}
+.mailframe{width:100%;height:65vh;border:1px solid var(--line);border-radius:10px;background:#fff;margin-top:8px}
 .openhint{color:var(--acc);font-size:12px;font-weight:700;margin-top:6px}
 pre{white-space:pre-wrap;word-break:break-word;font-family:inherit;background:var(--card);border-radius:10px;padding:10px;margin:10px 0 0;font-size:14px;line-height:1.55}
 .empty{text-align:center;color:var(--muted);padding:26px 10px;font-size:14px}
@@ -321,7 +419,7 @@ pre{white-space:pre-wrap;word-break:break-word;font-family:inherit;background:va
 <div id="toast"></div>
 <script>
 var addr='', known={}, firstLoad=true, audioCtx=null, titleTimer=null, lastCode='';
-var lastMails=[], lastSig='', openId=0, detailCache={};
+var lastMails=[], lastSig='', openId=0, detailCache={}, lastToggleAt=0;
 function pin(){return localStorage.getItem('jelly_pin')||''}
 function savePin(){localStorage.setItem('jelly_pin',document.getElementById('pin').value);unlockAudio();show()}
 function show(){if(pin()){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';loadAddrs();updateSoundBtn();updateNotifBtn()}}
@@ -366,6 +464,7 @@ function setAddr(a){addr=a;known={};firstLoad=true;lastMails=[];lastSig='';openI
 function copyAddr(){copyText(addr,'地址已复制')}
 function markCur(){var els=document.querySelectorAll('.addrItem');els.forEach(function(e){e.classList.toggle('cur',e.getAttribute('data-addr')===addr)})}
 function loadAddrs(){api('/api/addrs').then(function(d){var h='';(d.addrs||[]).forEach(function(a){h+='<div class="addrItem" data-addr="'+esc(a.addr)+'">'+esc(a.addr)+(a.project?' <span class="meta">· '+esc(a.project)+'</span>':'')+'</div>'});document.getElementById('addrs').innerHTML=h||'<div class="empty">暂无</div>';if(!addr&&d.addrs&&d.addrs[0])setAddr(d.addrs[0].addr);markCur()})}
+function fitFrame(f){try{var d=f.contentDocument;if(d&&d.body)f.style.height=Math.min(1400,Math.max(320,d.body.scrollHeight+24))+'px'}catch(e){}}
 function detailHtml(m){
 var d=detailCache[m.id];
 if(!d)return '<div class="detail"><div class="meta">正在打开邮件…</div></div>';
@@ -376,9 +475,11 @@ d.images.forEach(function(u){h+='<a href="'+esc(u)+'" target="_blank" rel="noope
 if(d.text)h+='<pre>'+esc(d.text)+'</pre>';
 if(d.attachments&&d.attachments.length){h+='<div class="hint">📎 附件</div>';
 d.attachments.forEach(function(a){h+='<a class="attlink" href="'+esc(a.url)+'" target="_blank" rel="noopener">📎 '+esc(a.name)+(a.size?' · '+Math.max(1,Math.round(a.size/1024))+' KB':'')+'</a>'})}
+if(d.htmlUrl)h+='<div class="hint">📄 原始邮件（二维码一般在这里）</div><iframe class="mailframe" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" src="'+esc(d.htmlUrl)+'" onload="fitFrame(this)"></iframe>';
 if(d.links&&d.links.length){h+='<div class="hint">🔗 邮件里的链接</div>';
 d.links.forEach(function(l){h+='<div class="linkrow"><a href="'+esc(l.url)+'" target="_blank" rel="noopener">'+esc(l.text)+'</a><button class="small sub" data-copy="'+esc(l.url)+'">复制</button></div>'})}
 if(!d.text&&!(d.images&&d.images.length)&&!(d.attachments&&d.attachments.length))h+='<div class="meta">这封邮件没有可显示的正文</div>';
+h+='<button class="small sub" data-close="1" style="margin-top:12px">▲ 收起这封邮件</button>';
 return h+'</div>';
 }
 function renderInbox(freshIds){
@@ -410,6 +511,7 @@ if(manual)toast('已刷新，共 '+mails.length+' 封');
 firstLoad=false;
 }).catch(function(){document.getElementById('checked').textContent='· 检查失败，稍后重试'})}
 function toggleMail(id){
+var now=Date.now();if(now-lastToggleAt<400)return;lastToggleAt=now;
 if(openId===id){openId=0;renderInbox([]);return}
 openId=id;renderInbox([]);
 if(detailCache[id]&&!detailCache[id].error)return;
@@ -425,7 +527,9 @@ var item=e.target.closest?e.target.closest('.addrItem'):null;
 if(item){setAddr(item.getAttribute('data-addr'));return}
 var cp=e.target.closest?e.target.closest('[data-copy]'):null;
 if(cp){e.stopPropagation();copyText(cp.getAttribute('data-copy'),'链接已复制');return}
-if(e.target.closest&&e.target.closest('.detail a'))return;
+var closeBtn=e.target.closest?e.target.closest('[data-close]'):null;
+if(closeBtn){e.stopPropagation();openId=0;lastToggleAt=Date.now();renderInbox([]);return}
+if(e.target.closest&&e.target.closest('.detail'))return;
 var mail=e.target.closest?e.target.closest('.mail'):null;
 if(mail)toggleMail(parseInt(mail.getAttribute('data-id'),10));
 });
@@ -437,7 +541,7 @@ const SEC_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY',
-  'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src https: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-src 'self'; img-src https: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
 
 export default {
@@ -449,6 +553,7 @@ export default {
     if (url.pathname === '/health') return new Response('jelly mail page ok');
     if (url.pathname.startsWith('/api/')) {
       const res = await api(request, env, url);
+      if (url.pathname === '/api/mailhtml') return res;
       const out = new Response(res.body, res);
       for (const [k, v] of Object.entries(SEC_HEADERS)) out.headers.set(k, v);
       return out;
